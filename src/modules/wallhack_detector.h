@@ -17,18 +17,21 @@ public:
 
 	void SetConfig(float trackFovDeg, float minTrackDistance, int streakTicksForScore);
 
-	// Per-tick: FOV lock on distant enemy → soft score on long tracks (possible WH).
+	// Per-tick: maintain FOV-lock *state* only (no soft score). Soft hold scores
+	// without world occlusion were false positives (Aegis/CS2AC require LOS block).
 	float Analyze(PlayerProfile& player, const std::vector<PlayerProfile*>& enemies);
 
-	// On kill: smoke / wallbang / blind / prefire.
+	// On kill: smoke / wallbang / blind / prefire-after-lock.
 	float OnCombatKill(PlayerProfile& attacker, PlayerProfile& victim, const CombatKillFlags& flags);
 
-	// On hurt: prefire / smoke / wallbang hits (before kill).
+	// On hurt: prefire / smoke / wallbang hits.
 	float OnCombatHurt(PlayerProfile& attacker, PlayerProfile& victim, const CombatKillFlags& flags, bool headshot);
 
 private:
-	float m_trackFovDeg = 3.5f;
-	float m_minTrackDistance = 500.0f;
-	int m_streakTicksForScore = 240; // ~3.75s @64 tick
-	int m_trackScoreEveryTicks = 128; // soft score cadence while locked (~2s)
+	void ResetLock(PlayerProfile& player);
+	bool HasStrongPrefireContext(const PlayerProfile& attacker, const PlayerProfile& victim, float dist) const;
+
+	float m_trackFovDeg = 2.5f;
+	float m_minTrackDistance = 600.0f;
+	int m_streakTicksForScore = 320; // ~5s @64 tick
 };

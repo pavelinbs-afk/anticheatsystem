@@ -42,10 +42,11 @@ struct AntiCheatConfig {
 	// Cannot read client files — CS2 dedicated has no access to player gameinfo.gi.
 	bool enable_game_file_scan = false;
 
-	// WH / smoke — long distant FOV lock only (avoid accidental peek aim)
-	float wh_track_fov_deg = 3.5f;
-	float wh_min_track_distance = 500.0f;
-	int wh_streak_ticks = 240; // ~3.75s @64 tick (3.5–4s window)
+	// WH / smoke — FOV lock is state only; soft "hold" score removed (needs LOS).
+	// Prefire scoring needs streak + enemy travel while locked (Aegis-style).
+	float wh_track_fov_deg = 2.5f;
+	float wh_min_track_distance = 600.0f;
+	int wh_streak_ticks = 320; // ~5s @64 tick before prefire context counts
 
 	// Client FPS hitch thresholds (GetRemoteFramerate) — only severe stalls
 	float fps_max_frame_ms = 70.0f;

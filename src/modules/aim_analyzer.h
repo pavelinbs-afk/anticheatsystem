@@ -7,7 +7,7 @@ public:
     
     void SetConfig(float snapThreshold, float minReactionTimeMs, float maxFov, float minSmoothness);
     
-    float Analyze(PlayerProfile& player, float deltaTime);
+    float Analyze(PlayerProfile& player, float deltaTime, float curtime = 0.0f);
     float OnPlayerShoot(PlayerProfile& shooter, PlayerProfile& victim, bool headshot, float distance);
 
 private:

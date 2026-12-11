@@ -58,7 +58,7 @@ static std::string TagFromDetection(const std::string& module, const std::string
 		return "wh (blind)";
 	if (ReasonHas(reason, "prefire"))
 		return "wh (prefire)";
-	if (ReasonHas(reason, "wall track") || ReasonHas(reason, "track"))
+	if (ReasonHas(reason, "wall track") || ReasonHas(reason, "wall_track"))
 		return "wh (track)";
 	if (ReasonHas(reason, "wallbang"))
 		return "wh (wallbang)";
@@ -305,20 +305,32 @@ void SuspicionScorer::RetractIssuedBan(uint64_t steamId)
 
 void SuspicionScorer::AddScore(uint64_t steamId, const std::string& module, float score, const std::string& reason)
 {
-	if (score <= 0.0f || steamId == 0)
+	if (score <= 0.0f || steamId == 0 || !std::isfinite(score))
 		return;
 
+	// Cap single soft hits — Vis/track spam used to jump confidence and crash on watch.
+	float safeScore = score;
+	if (safeScore > 25.0f)
+		safeScore = 25.0f;
+
 	const std::string tag = TagFromDetection(module, reason);
+	if (tag.empty())
+		return;
 	const AcChannel ch = ChannelFromTag(tag);
 	const float now = NowSec();
 	PlayerWatch& w = watchers_[steamId];
 
-	float weight = score;
+	float weight = safeScore;
 	if (w.lastTag[0] && tag == w.lastTag && (now - w.lastTagTime) < 3.5f)
 		weight *= 0.25f; // same detector spraying
 
-	// Watcher: already observing this player — new independent channel stacks harder.
+	// Soft Vis channel cannot alone push hard — needs combat corroboration.
+	if (ch == AcChannel::Vis && w.channelsHot <= 1 && w.watchLevel == 0)
+		weight *= 0.65f;
+
 	const int ci = (int)ch;
+	if (ci < 0 || ci >= (int)AcChannel::Count)
+		return;
 	const bool newChannel = w.channelC[ci] < 0.12f;
 	if (w.watchLevel >= 1 && newChannel)
 		weight *= (w.watchLevel >= 2) ? 1.32f : 1.18f;
@@ -334,7 +346,7 @@ void SuspicionScorer::AddScore(uint64_t steamId, const std::string& module, floa
 		continued_after_warn_.insert(steamId);
 
 	AC_LogDebug("watch +%.1f→w%.1f [%s] steam=%llu tag=%s ch=%d conf=%.1f hot=%u lvl=%u",
-		score, weight, module.c_str(), (unsigned long long)steamId, tag.c_str(),
+		safeScore, weight, module.c_str(), (unsigned long long)steamId, tag.c_str(),
 		(int)ch, w.confidence, (unsigned)w.channelsHot, (unsigned)w.watchLevel);
 }
 

@@ -124,10 +124,15 @@ struct PlayerProfile {
     int fpsDropStreak = 0;
     float lastClientFrameMs = 0.0f;
 
-    // Wallhack / pre-aim tracking (FOV lock on enemy)
+    // Wallhack / pre-aim tracking (FOV lock state for combat confirmation)
     int wallAimStreak = 0;
     uint64_t wallAimTargetSteam = 0;
-    int wallTrackScoreTicks = 0; // cadence for soft WH-track score while locked
+    int wallTrackScoreTicks = 0;
+    int wallOccludedTicks = 0;
+    int wallVisibleTicks = 0;
+    float wallLockTravel = 0.0f; // enemy world travel while locked (Aegis traversal gate)
+    AcVec3 wallLockLastEnemyPos;
+    bool wallLockScored = false;
 
     // Movement / spawn guards (team change, death, join → ignore speed for a bit)
     int lastTeamNum = 0;
@@ -135,6 +140,10 @@ struct PlayerProfile {
     bool samplesValid = false;
     bool statsFlaggedThisSession = false;
     int untrustedAngleHits = 0;
+    // Per-tick "spin" snaps: need unidirectional streak (oscillation = sampling FP).
+    int spinSnapStreak = 0;
+    int lastSpinYawSign = 0;
+    float lastSpinSnapLogAt = -1000.0f;
 
     // Recent weapon_fire samples for hit matching (advanced aim tracking)
     std::deque<ShotRecord> recentShots;

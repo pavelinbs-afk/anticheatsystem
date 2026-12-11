@@ -26,6 +26,8 @@ float MovementAnalyzer::Analyze(PlayerProfile& player, float deltaTime, float cu
 		player.samplesValid = false;
 		player.lastTeamNum = teamNum;
 		player.wallAimStreak = 0;
+		player.wallAimTargetSteam = 0;
+		player.wallLockTravel = 0.0f;
 		player.movementSpeedStreak = 0;
 		return 0.0f;
 	}

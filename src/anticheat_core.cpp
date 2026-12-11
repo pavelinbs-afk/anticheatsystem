@@ -701,6 +701,18 @@ void AntiCheatCore::SampleAllPlayers()
 		profile->viewAngles = AcAngle(ang[0], ang[1], ang[2]);
 		profile->velocity = AcVec3(vel[0], vel[1], vel[2]);
 
+		// First successful sample after join/death/round: sync baseline (avoid 0→real "snap").
+		if (!profile->samplesValid)
+		{
+			profile->lastViewAngles = profile->viewAngles;
+			profile->lastPosition = profile->position;
+			profile->samplesValid = true;
+			profile->spinSnapStreak = 0;
+			profile->lastSpinYawSign = 0;
+			profile->inAir = std::fabs(profile->velocity.z) > 20.0f;
+			continue;
+		}
+
 		const float dPitch = AngleDifference(profile->viewAngles.pitch, profile->lastViewAngles.pitch);
 		const float dYaw = AngleDifference(profile->viewAngles.yaw, profile->lastViewAngles.yaw);
 		const float snap = std::sqrt(dPitch * dPitch + dYaw * dYaw);
@@ -762,6 +774,8 @@ void AntiCheatCore::OnRoundStart()
 		profile->killsThisRound = 0;
 		profile->movementIgnoreUntil = now + 3.0f;
 		profile->samplesValid = false;
+		profile->spinSnapStreak = 0;
+		profile->lastSpinYawSign = 0;
 		profile->wallAimStreak = 0;
 		profile->wallAimTargetSteam = 0;
 		profile->wallTrackScoreTicks = 0;
@@ -812,19 +826,18 @@ void AntiCheatCore::ProcessPlayer(PlayerProfile* profile)
 	if (m_Config.enable_combat_heuristics && m_CombatHeuristics && alive && team >= 2)
 		m_CombatHeuristics->OnTick(*profile, enemies, curtime);
 
-	if (m_Config.enable_aim_detection && alive && team >= 2)
+	// Soft aim (per-tick spin) is noisy under lag — skip when network gate says unsafe.
+	const bool softAimOk = !profile->networkUnsafe;
+	if (m_Config.enable_aim_detection && alive && team >= 2 && softAimOk)
 	{
-        scoreDelta = m_AimAnalyzer->Analyze(*profile, 0.015f);
+		scoreDelta = m_AimAnalyzer->Analyze(*profile, 0.015f, curtime);
 		if (scoreDelta > 0.0f)
 			AddSoftScore(profile->steamId, "AimAnalyzer", scoreDelta, "Aim anomaly", profile);
-    }
-    
-	if (m_Config.enable_wallhack_detection && alive && team >= 2)
-	{
-        scoreDelta = m_WallhackDetector->Analyze(*profile, enemies);
-		if (scoreDelta > 0.0f)
-			AddSoftScore(profile->steamId, "WallhackDetector", scoreDelta, "Wall track", profile);
 	}
+    
+	// WH Analyze only updates lock state (no soft score). Combat events score WH.
+	if (m_Config.enable_wallhack_detection && m_WallhackDetector && alive && team >= 2)
+		(void)m_WallhackDetector->Analyze(*profile, enemies);
 
 	if (m_Config.enable_movement_detection)
 	{
@@ -864,23 +877,24 @@ void AntiCheatCore::ProcessPlayer(PlayerProfile* profile)
 
 void AntiCheatCore::CheckAndApplyActions(PlayerProfile* profile)
 {
-	if (!profile || profile->actionTakenBan)
+	if (!profile || !m_SuspicionScorer || profile->actionTakenBan || profile->steamId == 0)
 		return;
 	if (IsStaffExempt(profile->steamId))
 		return;
 
-	// Local MarkBanned = already issued ApplyBan this uptime → never call it again.
 	if (m_SuspicionScorer->IsAlreadyBanned(profile->steamId))
-        return; 
+		return;
 
 	ScorerAction action = m_SuspicionScorer->EvaluatePlayer(*profile);
+
+	const char* name = profile->name.empty() ? "?" : profile->name.c_str();
 
 	if (action == ScorerAction::REPORT && !profile->actionTakenReport)
 	{
 		profile->actionTakenReport = true;
-		AdminBridge_SendReport(profile->steamId, profile->name.c_str());
+		AdminBridge_SendReport(profile->steamId, name);
 		AC_Log("auto-report steam=%llu name=%s score=%.1f",
-			(unsigned long long)profile->steamId, profile->name.c_str(),
+			(unsigned long long)profile->steamId, name,
 			m_SuspicionScorer->GetScore(profile->steamId));
 	}
 
@@ -888,33 +902,32 @@ void AntiCheatCore::CheckAndApplyActions(PlayerProfile* profile)
 	{
 		profile->actionTakenAdminWarn = true;
 		const float score = m_SuspicionScorer->GetScore(profile->steamId);
-		AdminBridge_WarnAdmins(profile->steamId, profile->name.c_str(), score);
+		AdminBridge_WarnAdmins(profile->steamId, name, score);
 		AC_Log("admin-warn steam=%llu name=%s score=%.1f (HTML to admins, ban deferred until more score)",
-			(unsigned long long)profile->steamId, profile->name.c_str(), score);
+			(unsigned long long)profile->steamId, name, score);
 
 		if (!profile->actionTakenReport)
 		{
 			profile->actionTakenReport = true;
-			AdminBridge_SendReport(profile->steamId, profile->name.c_str());
+			AdminBridge_SendReport(profile->steamId, name);
 			AC_Log("auto-report (with admin-warn) steam=%llu name=%s score=%.1f",
-				(unsigned long long)profile->steamId, profile->name.c_str(), score);
+				(unsigned long long)profile->steamId, name, score);
 		}
 	}
 
 	if (action == ScorerAction::BAN && !profile->actionTakenBan)
 	{
 		profile->actionTakenBan = true;
-        profile->isBanned = true;
+		profile->isBanned = true;
 		m_SuspicionScorer->MarkBanned(profile->steamId);
 		const float banScore = m_SuspicionScorer->GetScore(profile->steamId);
 		const std::string detectReason = m_SuspicionScorer->GetBanReasonTags(profile->steamId);
 		char mapName[96]{};
 		AC_ResolveMapName(mapName, sizeof(mapName));
-		// Discord: AdminPlugin Bearer → backend /api/cs2/anticheat/ban-notify (no local curl).
-		AdminBridge_ApplyBan(profile->steamId, profile->name.c_str(), banScore, mapName[0] ? mapName : nullptr, detectReason.c_str());
+		AdminBridge_ApplyBan(profile->steamId, name, banScore, mapName[0] ? mapName : nullptr, detectReason.c_str());
 
 		AC_Log("auto-ban steam=%llu name=%s score=%.1f reason=%s (discord via AdminPlugin→backend)",
-			(unsigned long long)profile->steamId, profile->name.c_str(), banScore, detectReason.c_str());
+			(unsigned long long)profile->steamId, name, banScore, detectReason.c_str());
 	}
 }
 

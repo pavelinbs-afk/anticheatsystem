@@ -15,10 +15,19 @@ void AimAnalyzer::SetConfig(float snapThreshold, float minReactionTimeMs, float 
 	m_minSmoothness = minSmoothness;
 }
 
-float AimAnalyzer::Analyze(PlayerProfile& player, float deltaTime)
+float AimAnalyzer::Analyze(PlayerProfile& player, float deltaTime, float curtime)
 {
 	(void)deltaTime;
 	float suspicionDelta = 0.0f;
+
+	// First valid sample after join/death/round is a baseline, not a snap.
+	if (!player.samplesValid)
+	{
+		player.samplesValid = true;
+		player.spinSnapStreak = 0;
+		player.lastSpinYawSign = 0;
+		return 0.0f;
+	}
 
 	const float pitch = player.viewAngles.pitch;
 	const float roll = player.viewAngles.roll;
@@ -26,6 +35,8 @@ float AimAnalyzer::Analyze(PlayerProfile& player, float deltaTime)
 		pitch < -89.5f || pitch > 89.5f || std::fabs(roll) > 2.0f)
 	{
 		player.untrustedAngleHits++;
+		player.spinSnapStreak = 0;
+		player.lastSpinYawSign = 0;
 		if (player.untrustedAngleHits >= 3)
 		{
 			suspicionDelta += 11.0f;
@@ -42,13 +53,45 @@ float AimAnalyzer::Analyze(PlayerProfile& player, float deltaTime)
 	float snapAngle = std::sqrt(dPitch * dPitch + dYaw * dYaw);
 	// angleDeltaHistory is owned by SampleAllPlayers — do not double-write here.
 
-	// Per-tick snaps without a shot are mostly look-around / legit flicks.
-	// Only score blatant spinbot-class snaps here; combat snaps go through ShotTracker.
-	if (snapAngle >= 120.0f)
+	// Per-tick snaps without a shot are mostly look-around / lag sampling.
+	// Real spinbots keep yaw sign; A↔B oscillation (~same huge delta every tick) is FP.
+	const float signedYaw = NormalizeAngle(player.viewAngles.yaw - player.lastViewAngles.yaw);
+	const int yawSign = (signedYaw > 1.0f) ? 1 : ((signedYaw < -1.0f) ? -1 : 0);
+
+	if (snapAngle < 120.0f)
 	{
-		suspicionDelta += 6.0f;
-		AC_Log("aim snap %.1f° (spin) steam=%llu +6",
-			snapAngle, (unsigned long long)player.steamId);
+		if (snapAngle < 40.0f)
+		{
+			player.spinSnapStreak = 0;
+			player.lastSpinYawSign = 0;
+		}
+		else if (player.spinSnapStreak > 0)
+			player.spinSnapStreak = 0;
+		return 0.0f;
+	}
+
+	if (yawSign != 0 && player.lastSpinYawSign != 0 && yawSign != player.lastSpinYawSign)
+	{
+		// Back-and-forth huge snaps → angle source flip / high-ping artifact.
+		player.spinSnapStreak = 0;
+		player.lastSpinYawSign = yawSign;
+		return 0.0f;
+	}
+
+	if (yawSign != 0)
+		player.lastSpinYawSign = yawSign;
+	player.spinSnapStreak++;
+
+	// Need sustained unidirectional spin, not a single flick / one bad sample.
+	if (player.spinSnapStreak < 4)
+		return 0.0f;
+
+	suspicionDelta += 6.0f;
+	if (curtime <= 0.0f || (curtime - player.lastSpinSnapLogAt) >= 2.0f)
+	{
+		player.lastSpinSnapLogAt = curtime;
+		AC_Log("aim snap %.1f° (spin x%d) steam=%llu +6",
+			snapAngle, player.spinSnapStreak, (unsigned long long)player.steamId);
 	}
 
 	return suspicionDelta;
