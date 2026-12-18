@@ -70,6 +70,8 @@ public:
 			return;
 
 		AntiCheatCore* core = AntiCheatCore::GetInstance();
+		if (!core)
+			return;
 
 		if (!strcmp(name, "player_death"))
 		{
